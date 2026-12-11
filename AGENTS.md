@@ -6,7 +6,7 @@ Client-side Leitner Box flashcard web app built with React, TypeScript, and Vite
 ## Tech Stack & Commands
 - Package manager: `npm` (always use `npm`, never `pnpm` or `yarn`).
 - Dev server: `npm run dev`
-- Type check: `npx tsc --noEmit`
+- Type check: `npx tsc -p tsconfig.app.json --noEmit`
 - Lint: `npm run lint`
 - Unit tests: `npx vitest run`
 - Production build: `npm run build`
@@ -36,7 +36,7 @@ Client-side Leitner Box flashcard web app built with React, TypeScript, and Vite
 ## Definition of Done (for every task)
 A task is complete only when:
 1. All acceptance criteria from the prompt and `PRD.md` are met.
-2. `npx tsc --noEmit` passes with zero errors.
+2. `npx tsc -p tsconfig.app.json --noEmit` passes with zero errors.
 3. `npm run lint` passes with zero errors.
 4. `npx vitest run` passes for affected domain logic.
 5. `npm run build` succeeds cleanly.
