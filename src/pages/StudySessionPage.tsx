@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { getClozeAnswerSegments } from '../domain/cloze'
+import { TIMED_CARD_DURATION_MS } from '../domain/leitner'
+import type { StudySessionSummary } from '../domain/session'
 import {
   formatDateTime,
   formatDuration,
@@ -19,7 +22,18 @@ import {
   selectSessionSummary,
 } from '../state/leitnerState'
 import type { StateErrorCode } from '../state/leitnerState'
-import type { ReviewOutcome, StudyMode } from '../types/leitner'
+import type {
+  ClozeFlashcard,
+  EpochMs,
+  FinishedStudySession,
+  Flashcard,
+  ReviewOutcome,
+  StudyMode,
+} from '../types/leitner'
+
+const TIMED_WARNING_MS = 5_000
+
+const BOX_STEPS = [1, 2, 3, 4, 5] as const
 
 const SESSION_ERROR_MESSAGES: Partial<Record<StateErrorCode, string>> = {
   'deck-not-found': 'این مجموعه پیدا نشد.',
@@ -28,11 +42,33 @@ const SESSION_ERROR_MESSAGES: Partial<Record<StateErrorCode, string>> = {
   'stale-card': 'وضعیت این کارت تغییر کرده است؛ دوباره تلاش کنید.',
   'card-not-found': 'این کارت پیدا نشد.',
   'session-not-active': 'جلسه‌ای در جریان نیست.',
-  'timeout-not-allowed': 'زمان این کارت هنوز تمام نشده است.',
+  'timeout-not-allowed': 'ثبت پایان زمان در حالت عادی مجاز نیست.',
+}
+
+const INTERACTIVE_SELECTOR = [
+  'a[href]',
+  'button',
+  'input',
+  'select',
+  'textarea',
+  'summary',
+  '[contenteditable="true"]',
+  '[role="button"]',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+].join(',')
+
+interface SubmissionGuard {
+  sessionId: string | null
+  cardId: string
 }
 
 function describeSessionError(code: StateErrorCode): string {
   return SESSION_ERROR_MESSAGES[code] ?? 'انجام این کار ممکن نشد؛ دوباره تلاش کنید.'
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(INTERACTIVE_SELECTOR) !== null
 }
 
 function StudyNotFound() {
@@ -40,7 +76,9 @@ function StudyNotFound() {
     <section className="page">
       <div className="card empty-state">
         <h1 className="page__title">مجموعه پیدا نشد</h1>
-        <p className="meta">نشانی این صفحه معتبر نیست یا مجموعه حذف شده است.</p>
+        <p className="meta">
+          نشانی این صفحه معتبر نیست یا مجموعه حذف شده است.
+        </p>
         <Link className="button button--primary" to="/">
           بازگشت به مجموعه‌ها
         </Link>
@@ -49,29 +87,529 @@ function StudyNotFound() {
   )
 }
 
+function TimedCountdown({ remainingMs }: { remainingMs: number }) {
+  const isLow = remainingMs <= TIMED_WARNING_MS
+  const ratio = Math.min(1, Math.max(0, remainingMs / TIMED_CARD_DURATION_MS))
+  const label = formatRemainingSeconds(remainingMs)
+
+  return (
+    <div className="study-timer">
+      <p
+        aria-label={`زمان باقی‌مانده: ${label}`}
+        aria-live="off"
+        className={isLow ? 'countdown countdown--low' : 'countdown'}
+        role="timer"
+      >
+        {label}
+      </p>
+      <div
+        aria-hidden="true"
+        className={
+          isLow ? 'countdown-bar countdown-bar--low' : 'countdown-bar'
+        }
+      >
+        <span
+          className="countdown-bar__fill"
+          style={{ inlineSize: `${Math.round(ratio * 100)}%` }}
+        />
+      </div>
+    </div>
+  )
+}
+
+interface StudyTopBarProps {
+  answeredCount: number
+  deckId: string
+  deckName: string
+  isTimed: boolean
+  modeLabel: string
+  remainingMs: number | null
+  totalCount: number
+}
+
+function StudyTopBar({
+  answeredCount,
+  deckId,
+  deckName,
+  isTimed,
+  modeLabel,
+  remainingMs,
+  totalCount,
+}: StudyTopBarProps) {
+  const position =
+    totalCount === 0 ? 0 : Math.min(totalCount, answeredCount + 1)
+  const percent =
+    totalCount === 0 ? 0 : Math.round((answeredCount / totalCount) * 100)
+  const progressLabel = `کارت ${formatNumber(position)} از ${formatNumber(totalCount)}`
+
+  return (
+    <header className="study-topbar">
+      <div className="study-topbar__row">
+        <Link className="study-topbar__back" to={`/decks/${deckId}`}>
+          بازگشت به مجموعه
+        </Link>
+        <span className={isTimed ? 'tag tag--timed' : 'tag'}>{modeLabel}</span>
+      </div>
+      <h1 className="study-topbar__title">{deckName}</h1>
+      <div className="study-progress">
+        <p className="study-progress__label">{progressLabel}</p>
+        <div
+          aria-label="پیشرفت جلسه"
+          aria-valuemax={totalCount}
+          aria-valuemin={0}
+          aria-valuenow={answeredCount}
+          aria-valuetext={progressLabel}
+          className="progress"
+          role="progressbar"
+        >
+          <span
+            className="progress__fill"
+            style={{ inlineSize: `${percent}%` }}
+          />
+        </div>
+      </div>
+      {remainingMs === null ? null : (
+        <TimedCountdown remainingMs={remainingMs} />
+      )}
+    </header>
+  )
+}
+
+function ClozeAnswer({ card }: { card: ClozeFlashcard }) {
+  const segments = getClozeAnswerSegments(card)
+
+  return (
+    <div className="cloze-answer">
+      <p className="cloze-answer__sentence" dir="auto">
+        {segments.map((segment, index) =>
+          segment.isTarget ? (
+            <mark
+              className="cloze-answer__blank"
+              key={`target-${index}`}
+            >
+              {segment.text}
+            </mark>
+          ) : (
+            <span key={`plain-${index}`}>{segment.text}</span>
+          ),
+        )}
+      </p>
+      <p className="cloze-answer__target" dir="auto">
+        <span className="cloze-answer__target-label">پاسخ جای‌خالی: </span>
+        <strong>{card.answer}</strong>
+      </p>
+    </div>
+  )
+}
+
+interface FlashcardStageProps {
+  card: Flashcard
+  isRevealed: boolean
+  onGrade: (outcome: ReviewOutcome) => void
+  onReveal: () => void
+}
+
+function FlashcardStage({
+  card,
+  isRevealed,
+  onGrade,
+  onReveal,
+}: FlashcardStageProps) {
+  return (
+    <article className="card stack flashcard">
+      <div className="cluster">
+        <span
+          className={card.kind === 'cloze' ? 'tag tag--cloze' : 'tag tag--muted'}
+        >
+          {card.kind === 'cloze' ? 'جای‌خالی' : 'عادی'}
+        </span>
+        <span className="tag tag--box">جعبهٔ {formatNumber(card.box)}</span>
+        <span aria-hidden="true" className="box-ladder">
+          {BOX_STEPS.map((step) => (
+            <span
+              className={
+                step <= card.box
+                  ? 'box-ladder__step box-ladder__step--on'
+                  : 'box-ladder__step'
+              }
+              key={step}
+            />
+          ))}
+        </span>
+      </div>
+
+      <p className="flashcard__question" dir="auto">
+        {card.question}
+      </p>
+
+      <p aria-live="polite" className="visually-hidden" role="status">
+        {isRevealed ? 'پاسخ نمایش داده شد.' : ''}
+      </p>
+
+      {isRevealed ? (
+        <div className="flashcard__answer-block">
+          <p className="flashcard__answer-label">پاسخ</p>
+          {card.kind === 'cloze' ? (
+            <ClozeAnswer card={card} />
+          ) : (
+            <p className="flashcard__answer" dir="auto">
+              {card.answer}
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="cluster">
+          <button
+            className="button button--primary"
+            onClick={onReveal}
+            type="button"
+          >
+            نمایش پاسخ
+          </button>
+          <p className="meta">میانبر: کلید فاصله یا اینتر</p>
+        </div>
+      )}
+
+      {isRevealed ? (
+        <div className="cluster study-actions">
+          <button
+            className="button button--primary"
+            onClick={() => onGrade('correct')}
+            type="button"
+          >
+            درست
+          </button>
+          <button
+            className="button button--danger"
+            onClick={() => onGrade('incorrect')}
+            type="button"
+          >
+            نادرست
+          </button>
+          <p className="meta">میانبر: ۱ برای درست، ۲ برای نادرست</p>
+        </div>
+      ) : null}
+    </article>
+  )
+}
+
+interface StudyIdleProps {
+  deckId: string
+  dueCards: number
+  nextDueAt: EpochMs | null
+  onStart: (mode: StudyMode) => void
+}
+
+function StudyIdle({ deckId, dueCards, nextDueAt, onStart }: StudyIdleProps) {
+  const canStart = dueCards > 0
+
+  return (
+    <div className="stack">
+      <div className="card stack">
+        <h2 className="card__title">آمادهٔ مطالعه</h2>
+        <p className="meta">
+          {canStart
+            ? `${formatNumber(dueCards)} کارت آمادهٔ مرور در این مجموعه است.`
+            : 'اکنون کارتی برای مرور نیست.'}
+        </p>
+        {canStart || nextDueAt === null ? null : (
+          <p className="meta">مرور بعدی: {formatDateTime(nextDueAt)}</p>
+        )}
+        {canStart ? null : (
+          <>
+            <p className="panel-note">
+              برای شروع مطالعه باید دست‌کم یک کارت سررسیده داشته باشید.
+            </p>
+            <div className="cluster">
+              <Link className="button" to={`/decks/${deckId}`}>
+                بازگشت به کارت‌های مجموعه
+              </Link>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div aria-label="انتخاب حالت مطالعه" className="mode-grid" role="group">
+        <button
+          className="mode-card"
+          disabled={!canStart}
+          onClick={() => onStart('normal')}
+          type="button"
+        >
+          <span className="mode-card__title">حالت عادی</span>
+          <span className="mode-card__desc">
+            بدون شمارش زمان؛ اگر صفحه را ببندید، هنگام بازگشت همان کارت
+            بی‌پاسخ ادامه می‌یابد.
+          </span>
+        </button>
+        <button
+          className="mode-card"
+          disabled={!canStart}
+          onClick={() => onStart('timed')}
+          type="button"
+        >
+          <span className="mode-card__title">حالت زمان‌دار (۱۵ ثانیه‌ای)</span>
+          <span className="mode-card__desc">
+            برای هر کارت ۱۵ ثانیه فرصت دارید؛ با پایان زمان، کارت به‌صورت
+            خودکار نادرست ثبت می‌شود و به جعبهٔ ۱ بازمی‌گردد.
+          </span>
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function SummaryStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="stat">
+      <dt className="stat__label">{label}</dt>
+      <dd className="stat__value">{value}</dd>
+    </div>
+  )
+}
+
+interface StudyFinishedProps {
+  deckId: string
+  onStartNew: () => void
+  session: FinishedStudySession
+  summary: StudySessionSummary | null
+}
+
+function StudyFinished({
+  deckId,
+  onStartNew,
+  session,
+  summary,
+}: StudyFinishedProps) {
+  const isCompleted = session.finishedReason === 'completed'
+  const durationLabel =
+    summary !== null && summary.durationMs !== null
+      ? formatDuration(summary.durationMs)
+      : formatDuration(Math.max(0, session.endedAt - session.startedAt))
+
+  return (
+    <div className="stack">
+      <div className="card stack">
+        <h2 className="card__title">
+          {isCompleted
+            ? 'جلسهٔ مطالعه کامل شد'
+            : 'جلسهٔ مطالعه زودهنگام بسته شد'}
+        </h2>
+        <p className="meta">
+          {isCompleted
+            ? 'همهٔ کارت‌های این جلسه مرور شدند.'
+            : summary === null
+              ? 'این جلسه پیش از مرور همهٔ کارت‌ها بسته شد.'
+              : `این جلسه پیش از مرور همهٔ کارت‌ها بسته شد و ${formatNumber(
+                  summary.remainingCount,
+                )} کارت مرورنشده باقی ماند.`}
+        </p>
+
+        {summary === null ? (
+          <p className="meta">خلاصهٔ این جلسه در دسترس نیست.</p>
+        ) : (
+          <dl className="stat-grid">
+            <SummaryStat
+              label="کارت‌های جلسه"
+              value={formatNumber(summary.totalQueued)}
+            />
+            <SummaryStat
+              label="پاسخ‌داده‌شده"
+              value={formatNumber(summary.answeredCount)}
+            />
+            {summary.remainingCount > 0 ? (
+              <SummaryStat
+                label="باقی‌مانده"
+                value={formatNumber(summary.remainingCount)}
+              />
+            ) : null}
+            <SummaryStat
+              label="درست"
+              value={formatNumber(summary.correctCount)}
+            />
+            <SummaryStat
+              label="نادرست"
+              value={formatNumber(summary.incorrectCount)}
+            />
+            <SummaryStat
+              label="زمان تمام‌شده"
+              value={formatNumber(summary.timedOutCount)}
+            />
+            <SummaryStat
+              label="دقت"
+              value={`${formatNumber(summary.accuracyPercent)}٪`}
+            />
+            <SummaryStat
+              label="ارتقایافته"
+              value={formatNumber(summary.promotedCount)}
+            />
+            <SummaryStat
+              label="بازنشانی"
+              value={formatNumber(summary.resetCount)}
+            />
+            <SummaryStat label="مدت" value={durationLabel} />
+          </dl>
+        )}
+
+        <p className="meta">شروع: {formatDateTime(session.startedAt)}</p>
+      </div>
+
+      <div className="cluster study-actions">
+        <button
+          className="button button--primary"
+          onClick={onStartNew}
+          type="button"
+        >
+          شروع مطالعهٔ جدید
+        </button>
+        <Link className="button" to={`/decks/${deckId}`}>
+          بازگشت به کارت‌های مجموعه
+        </Link>
+        <Link className="button button--ghost" to="/">
+          بازگشت به مجموعه‌ها
+        </Link>
+      </div>
+    </div>
+  )
+}
+
+interface InlineConfirmProps {
+  cancelLabel: string
+  confirmLabel: string
+  description: string
+  onCancel: () => void
+  onConfirm: () => void
+  title: string
+}
+
+function InlineConfirm({
+  cancelLabel,
+  confirmLabel,
+  description,
+  onCancel,
+  onConfirm,
+  title,
+}: InlineConfirmProps) {
+  const titleId = useId()
+
+  return (
+    <div
+      aria-labelledby={titleId}
+      className="confirm-box confirm-box--inline"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          onCancel()
+        }
+      }}
+      role="alertdialog"
+    >
+      <p className="confirm-box__title" id={titleId}>
+        {title}
+      </p>
+      <p className="meta">{description}</p>
+      <div className="cluster confirm-box__actions">
+        <button
+          className="button button--danger"
+          onClick={onConfirm}
+          type="button"
+        >
+          {confirmLabel}
+        </button>
+        <button autoFocus className="button" onClick={onCancel} type="button">
+          {cancelLabel}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+interface StudyOtherSessionProps {
+  abandonConfirmOpen: boolean
+  activeDeckId: string
+  activeDeckName: string | null
+  onCancelAbandon: () => void
+  onConfirmAbandon: () => void
+  onRequestAbandon: () => void
+}
+
+function StudyOtherSession({
+  abandonConfirmOpen,
+  activeDeckId,
+  activeDeckName,
+  onCancelAbandon,
+  onConfirmAbandon,
+  onRequestAbandon,
+}: StudyOtherSessionProps) {
+  return (
+    <div className="card stack">
+      <h2 className="card__title">یک جلسهٔ دیگر در جریان است</h2>
+      <p className="meta">
+        {activeDeckName === null
+          ? 'جلسهٔ یک مجموعهٔ دیگر'
+          : `جلسهٔ «${activeDeckName}»`}{' '}
+        هنوز تمام نشده است. برای مطالعهٔ این مجموعه، ابتدا آن جلسه را ادامه دهید
+        یا آن را پاک کنید.
+      </p>
+      <div className="cluster">
+        <Link className="button button--primary" to={`/study/${activeDeckId}`}>
+          ادامهٔ جلسهٔ جاری
+        </Link>
+        {abandonConfirmOpen ? null : (
+          <button
+            className="button button--danger"
+            onClick={onRequestAbandon}
+            type="button"
+          >
+            پاک‌کردن جلسهٔ جاری
+          </button>
+        )}
+      </div>
+      {abandonConfirmOpen ? (
+        <InlineConfirm
+          cancelLabel="انصراف"
+          confirmLabel="بله، جلسه را پاک کن"
+          description="با پاک‌کردن این جلسه، پاسخ‌های ثبت‌شدهٔ آن از بین می‌رود و می‌توانید همین‌جا مطالعه را شروع کنید."
+          onCancel={onCancelAbandon}
+          onConfirm={onConfirmAbandon}
+          title="جلسهٔ جاری پاک شود؟"
+        />
+      ) : null}
+    </div>
+  )
+}
+
 export function StudySessionPage() {
   const { deckId } = useParams()
   const { state, actions } = useLeitner()
   const session = state.session
-  const isTimedActive =
-    session !== null && session.status === 'active' && session.mode === 'timed'
-  const now = useNow(isTimedActive ? 250 : 30_000)
+
+  const activeSessionHere =
+    session !== null &&
+    session.status === 'active' &&
+    session.deckId === deckId
+      ? session
+      : null
+  const isTimedHere =
+    activeSessionHere !== null && activeSessionHere.mode === 'timed'
+  const now = useNow(isTimedHere ? 250 : 30_000)
 
   const [revealedCardId, setRevealedCardId] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const submittingRef = useRef<{ sessionId: string | null; cardId: string } | null>(
-    null,
-  )
+  const [endConfirmOpen, setEndConfirmOpen] = useState(false)
+  const [abandonConfirmOpen, setAbandonConfirmOpen] = useState(false)
+  const submittingCardRef = useRef<SubmissionGuard | null>(null)
 
   const currentCard = selectCurrentCard(state)
   const currentCardId = selectCurrentCardId(state)
   const sessionId = session === null ? null : session.id
   const remainingMs = getRemainingMs(session, now)
+  const timedDeadlineMs = getTimedDeadlineMs(activeSessionHere)
   const isRevealed = currentCard !== null && revealedCardId === currentCard.id
 
   const submitAnswer = useCallback(
     (cardId: string, outcome: ReviewOutcome): void => {
-      const guard = submittingRef.current
+      const guard = submittingCardRef.current
       if (
         guard !== null &&
         guard.sessionId === sessionId &&
@@ -79,41 +617,100 @@ export function StudySessionPage() {
       ) {
         return
       }
-      submittingRef.current = { sessionId, cardId }
+      submittingCardRef.current = { sessionId, cardId }
       const result = actions.answerCurrentCard(cardId, outcome)
       if (result.ok) {
         setErrorMessage(null)
         setRevealedCardId(null)
+        setEndConfirmOpen(false)
         return
       }
-      submittingRef.current = null
+      submittingCardRef.current = null
       setErrorMessage(describeSessionError(result.error))
     },
     [actions, sessionId],
   )
 
+  // Releases the double-submit guard once the session actually advances.
+  useEffect(() => {
+    submittingCardRef.current = null
+  }, [currentCardId, sessionId])
+
   // Schedules the timeout submission from the persisted absolute deadline.
   useEffect(() => {
-    if (
-      session === null ||
-      session.status !== 'active' ||
-      session.mode !== 'timed' ||
-      session.deckId !== deckId ||
-      currentCardId === null
-    ) {
-      return undefined
-    }
-    const deadlineMs = getTimedDeadlineMs(session)
-    if (deadlineMs === null) {
+    if (timedDeadlineMs === null || currentCardId === null) {
       return undefined
     }
     const timerId = window.setTimeout(() => {
       submitAnswer(currentCardId, 'timeout')
-    }, Math.max(0, deadlineMs - Date.now()))
+    }, Math.max(0, timedDeadlineMs - Date.now()))
     return () => {
       window.clearTimeout(timerId)
     }
-  }, [currentCardId, deckId, session, submitAnswer])
+  }, [currentCardId, submitAnswer, timedDeadlineMs])
+
+  // Optional keyboard shortcuts, ignored while focus is inside a control.
+  useEffect(() => {
+    if (activeSessionHere === null) {
+      return undefined
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey
+      ) {
+        return
+      }
+      if (event.key === 'Escape') {
+        if (endConfirmOpen) {
+          event.preventDefault()
+          setEndConfirmOpen(false)
+        }
+        return
+      }
+      if (endConfirmOpen || isInteractiveTarget(event.target)) {
+        return
+      }
+      if (!isRevealed) {
+        const isRevealKey =
+          event.code === 'Space' ||
+          event.key === ' ' ||
+          event.key === 'Enter'
+        if (isRevealKey && currentCardId !== null) {
+          event.preventDefault()
+          setRevealedCardId(currentCardId)
+        }
+        return
+      }
+      if (currentCardId === null) {
+        return
+      }
+      if (
+        event.code === 'Digit1' ||
+        event.key === '1' ||
+        event.key === '۱'
+      ) {
+        event.preventDefault()
+        submitAnswer(currentCardId, 'correct')
+        return
+      }
+      if (
+        event.code === 'Digit2' ||
+        event.key === '2' ||
+        event.key === '۲'
+      ) {
+        event.preventDefault()
+        submitAnswer(currentCardId, 'incorrect')
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [activeSessionHere, currentCardId, endConfirmOpen, isRevealed, submitAnswer])
 
   if (deckId === undefined) {
     return <StudyNotFound />
@@ -124,253 +721,173 @@ export function StudySessionPage() {
     return <StudyNotFound />
   }
 
-  const activeDeckId = deck.id
-  const deckSummary = selectDeckSummary(state, activeDeckId, now)
-  const sessionSummary = selectSessionSummary(state)
+  const deckSummary = selectDeckSummary(state, deck.id, now)
+  const dueCards = deckSummary === null ? 0 : deckSummary.dueCards
+  const nextDueAt = deckSummary === null ? null : deckSummary.nextDueAt
+  const sessionSummary =
+    session !== null && session.deckId === deck.id
+      ? selectSessionSummary(state)
+      : null
 
   function handleStart(mode: StudyMode): void {
-    const result = actions.startSession(activeDeckId, mode)
+    if (deck === null) {
+      return
+    }
+    const result = actions.startSession(deck.id, mode)
     if (result.ok) {
       setErrorMessage(null)
+      setRevealedCardId(null)
+      setEndConfirmOpen(false)
       return
     }
     setErrorMessage(describeSessionError(result.error))
   }
 
+  function handleEndEarly(): void {
+    const result = actions.endSessionEarly()
+    if (result.ok) {
+      setErrorMessage(null)
+      setEndConfirmOpen(false)
+      return
+    }
+    setErrorMessage(describeSessionError(result.error))
+  }
+
+  function handleClearSession(): void {
+    actions.clearSession()
+    setErrorMessage(null)
+    setRevealedCardId(null)
+    setEndConfirmOpen(false)
+    setAbandonConfirmOpen(false)
+  }
+
+  const pageHeader = (
+    <header className="page__header">
+      <p className="page__eyebrow">
+        <Link to={`/decks/${deck.id}`}>کارت‌های مجموعه</Link>
+      </p>
+      <h1 className="page__title">{deck.name}</h1>
+    </header>
+  )
+
+  let headerNode: ReactNode
   let body: ReactNode
 
-  if (session !== null && session.status === 'active' && session.deckId !== activeDeckId) {
+  if (
+    session !== null &&
+    session.status === 'active' &&
+    session.deckId !== deck.id
+  ) {
     const otherDeck = selectDeck(state, session.deckId)
+    headerNode = pageHeader
     body = (
-      <div className="card stack">
-        <h2 className="card__title">یک جلسهٔ دیگر در جریان است</h2>
-        <p className="meta">
-          جلسهٔ «{otherDeck === null ? 'مجموعهٔ دیگر' : otherDeck.name}» هنوز تمام
-          نشده است. برای مطالعهٔ این مجموعه ابتدا آن جلسه را ادامه دهید یا پاک
-          کنید.
-        </p>
-        <div className="cluster">
-          <Link
-            className="button button--primary"
-            to={`/study/${session.deckId}`}
-          >
-            ادامهٔ جلسهٔ جاری
-          </Link>
-          <button
-            className="button button--danger"
-            onClick={() => {
-              actions.clearSession()
-              setErrorMessage(null)
-            }}
-            type="button"
-          >
-            پاک‌کردن جلسهٔ جاری
-          </button>
-        </div>
-      </div>
+      <StudyOtherSession
+        abandonConfirmOpen={abandonConfirmOpen}
+        activeDeckId={session.deckId}
+        activeDeckName={otherDeck === null ? null : otherDeck.name}
+        onCancelAbandon={() => setAbandonConfirmOpen(false)}
+        onConfirmAbandon={handleClearSession}
+        onRequestAbandon={() => setAbandonConfirmOpen(true)}
+      />
     )
   } else if (
     session !== null &&
     session.status === 'finished' &&
-    session.deckId === activeDeckId
+    session.deckId === deck.id
   ) {
+    headerNode = pageHeader
     body = (
-      <div className="stack">
-        <div className="card stack">
-          <h2 className="card__title">جلسه به پایان رسید</h2>
-          <p className="meta">
-            {session.finishedReason === 'completed'
-              ? 'همهٔ کارت‌های این جلسه مرور شدند.'
-              : 'جلسه پیش از مرور همهٔ کارت‌ها بسته شد.'}
-          </p>
-          {sessionSummary === null ? (
-            <p className="meta">خلاصهٔ این جلسه در دسترس نیست.</p>
-          ) : (
-            <dl className="stat-grid">
-              <div className="stat">
-                <dt className="stat__label">کارت‌های جلسه</dt>
-                <dd className="stat__value">
-                  {formatNumber(sessionSummary.totalQueued)}
-                </dd>
-              </div>
-              <div className="stat">
-                <dt className="stat__label">پاسخ‌داده‌شده</dt>
-                <dd className="stat__value">
-                  {formatNumber(sessionSummary.answeredCount)}
-                </dd>
-              </div>
-              <div className="stat">
-                <dt className="stat__label">مرورنشده</dt>
-                <dd className="stat__value">
-                  {formatNumber(sessionSummary.remainingCount)}
-                </dd>
-              </div>
-              <div className="stat">
-                <dt className="stat__label">درست</dt>
-                <dd className="stat__value">
-                  {formatNumber(sessionSummary.correctCount)}
-                </dd>
-              </div>
-              <div className="stat">
-                <dt className="stat__label">نادرست</dt>
-                <dd className="stat__value">
-                  {formatNumber(sessionSummary.incorrectCount)}
-                </dd>
-              </div>
-              <div className="stat">
-                <dt className="stat__label">زمان تمام‌شده</dt>
-                <dd className="stat__value">
-                  {formatNumber(sessionSummary.timedOutCount)}
-                </dd>
-              </div>
-              <div className="stat">
-                <dt className="stat__label">دقت</dt>
-                <dd className="stat__value">
-                  {formatNumber(Math.round(sessionSummary.accuracyPercent))}٪
-                </dd>
-              </div>
-            </dl>
-          )}
-          <p className="meta">
-            شروع: {formatDateTime(session.startedAt)} · مدت:{' '}
-            {formatDuration(session.endedAt - session.startedAt)}
-          </p>
-        </div>
-        <div className="cluster">
-          <button
-            className="button button--primary"
-            onClick={() => {
-              actions.clearSession()
-              setErrorMessage(null)
-            }}
-            type="button"
-          >
-            شروع دوباره
-          </button>
-          <Link className="button" to={`/decks/${activeDeckId}`}>
-            بازگشت به مجموعه
-          </Link>
-        </div>
-      </div>
+      <StudyFinished
+        deckId={deck.id}
+        onStartNew={handleClearSession}
+        session={session}
+        summary={sessionSummary}
+      />
     )
   } else if (
     session !== null &&
     session.status === 'active' &&
-    session.deckId === activeDeckId
+    session.deckId === deck.id
   ) {
+    headerNode = (
+      <StudyTopBar
+        answeredCount={session.answers.length}
+        deckId={deck.id}
+        deckName={deck.name}
+        isTimed={session.mode === 'timed'}
+        modeLabel={session.mode === 'timed' ? 'زمان‌دار ۱۵ ثانیه‌ای' : 'عادی'}
+        remainingMs={remainingMs}
+        totalCount={session.queueCardIds.length}
+      />
+    )
     body =
       currentCard === null ? (
         <div className="card empty-state">
-          <p className="meta">کارت جاری این جلسه پیدا نشد.</p>
-        </div>
-      ) : (
-        <div className="stack">
-          <div className="cluster cluster--between">
-            <p className="meta">
-              کارت {formatNumber(session.answers.length + 1)} از{' '}
-              {formatNumber(session.queueCardIds.length)}
-            </p>
-            {remainingMs === null ? null : (
-              <p
-                aria-label={`زمان باقی‌مانده: ${formatRemainingSeconds(remainingMs)}`}
-                aria-live="off"
-                className={
-                  remainingMs <= 5000 ? 'countdown countdown--low' : 'countdown'
-                }
-                role="timer"
-              >
-                {formatRemainingSeconds(remainingMs)}
-              </p>
-            )}
-          </div>
-
-          <article className="card stack">
-            <div className="cluster">
-              <span className="tag">
-                {currentCard.kind === 'cloze' ? 'جای‌خالی' : 'پرسش و پاسخ'}
-              </span>
-              <span className="tag">جعبهٔ {formatNumber(currentCard.box)}</span>
-            </div>
-            <p className="card-prompt">{currentCard.question}</p>
-            {isRevealed ? (
-              <p className="card-answer">{currentCard.answer}</p>
-            ) : (
-              <button
-                className="button"
-                onClick={() => setRevealedCardId(currentCard.id)}
-                type="button"
-              >
-                نمایش پاسخ
-              </button>
-            )}
-          </article>
-
+          <h2 className="card__title">کارت جاری این جلسه پیدا نشد</h2>
+          <p className="meta">
+            ممکن است این کارت حذف شده باشد. جلسه را ببندید و از نو شروع کنید.
+          </p>
           <div className="cluster">
             <button
               className="button button--primary"
-              onClick={() => submitAnswer(currentCard.id, 'correct')}
+              onClick={handleEndEarly}
               type="button"
             >
-              درست
+              پایان جلسه
             </button>
-            <button
-              className="button button--danger"
-              onClick={() => submitAnswer(currentCard.id, 'incorrect')}
-              type="button"
-            >
-              نادرست
-            </button>
-            <button
-              className="button button--ghost"
-              onClick={() => actions.endSessionEarly()}
-              type="button"
-            >
-              پایان زودهنگام
-            </button>
+            <Link className="button" to={`/decks/${deck.id}`}>
+              بازگشت به کارت‌های مجموعه
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <div className="stack">
+          <FlashcardStage
+            card={currentCard}
+            isRevealed={isRevealed}
+            onGrade={(outcome) => submitAnswer(currentCard.id, outcome)}
+            onReveal={() => setRevealedCardId(currentCard.id)}
+          />
+
+          <div className="card stack">
+            {endConfirmOpen ? (
+              <InlineConfirm
+                cancelLabel="ادامهٔ مطالعه"
+                confirmLabel="بله، پایان بده"
+                description="کارت‌های مرورنشده نمره نمی‌گیرند و آمار این جلسه با وضعیت «زودهنگام» ثبت می‌شود."
+                onCancel={() => setEndConfirmOpen(false)}
+                onConfirm={handleEndEarly}
+                title="جلسه همین‌جا تمام شود؟"
+              />
+            ) : (
+              <div className="cluster study-actions">
+                <button
+                  className="button button--ghost"
+                  onClick={() => setEndConfirmOpen(true)}
+                  type="button"
+                >
+                  پایان زودهنگام
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )
   } else {
+    headerNode = pageHeader
     body = (
-      <div className="card stack">
-        <h2 className="card__title">آمادهٔ مطالعه</h2>
-        <p className="meta">
-          {deckSummary === null
-            ? 'کارتی برای مرور وجود ندارد.'
-            : `${formatNumber(deckSummary.dueCards)} کارت آمادهٔ مرور در این مجموعه است.`}
-        </p>
-        <div className="cluster">
-          <button
-            className="button button--primary"
-            onClick={() => handleStart('normal')}
-            type="button"
-          >
-            شروع حالت عادی
-          </button>
-          <button
-            className="button"
-            onClick={() => handleStart('timed')}
-            type="button"
-          >
-            شروع حالت زمان‌دار
-          </button>
-        </div>
-        <p className="meta">
-          در حالت زمان‌دار برای هر کارت ۱۵ ثانیه فرصت دارید و پس از پایان زمان،
-          کارت به‌صورت خودکار ثبت می‌شود.
-        </p>
-      </div>
+      <StudyIdle
+        deckId={deck.id}
+        dueCards={dueCards}
+        nextDueAt={nextDueAt}
+        onStart={handleStart}
+      />
     )
   }
 
   return (
     <section className="page">
-      <header className="page__header">
-        <p className="page__eyebrow">
-          <Link to={`/decks/${activeDeckId}`}>{deck.name}</Link>
-        </p>
-        <h1 className="page__title">جلسهٔ مطالعه</h1>
-      </header>
+      {headerNode}
 
       {errorMessage === null ? null : (
         <div className="banner banner--danger" role="alert">
