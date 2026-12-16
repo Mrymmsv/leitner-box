@@ -1,23 +1,12 @@
 import { useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { Link } from 'react-router-dom'
+import { ConfirmBox } from '../components/ConfirmBox'
+import { describeStateError } from '../lib/errorMessages'
 import { formatDate, formatNumber } from '../lib/format'
 import { useNow } from '../lib/useNow'
 import { useLeitner } from '../state/leitnerContext'
 import { selectCardStats, selectDeckSummaries } from '../state/leitnerState'
-import type { StateErrorCode } from '../state/leitnerState'
-
-const DECK_ERROR_MESSAGES: Partial<Record<StateErrorCode, string>> = {
-  'deck-name-empty': 'نام مجموعه نمی‌تواند خالی باشد.',
-  'deck-name-duplicate': 'مجموعه‌ای با این نام از قبل وجود دارد.',
-  'deck-not-found': 'این مجموعه پیدا نشد؛ ممکن است حذف شده باشد.',
-}
-
-function describeDeckError(code: StateErrorCode): string {
-  return (
-    DECK_ERROR_MESSAGES[code] ?? 'انجام این کار ممکن نشد؛ دوباره تلاش کنید.'
-  )
-}
 
 function cancelOnEscape(
   event: KeyboardEvent<HTMLElement>,
@@ -64,7 +53,7 @@ export function DecksPage() {
       setStatus(`مجموعهٔ «${createdName}» ساخته شد.`)
       return
     }
-    setCreateError(describeDeckError(result.error))
+    setCreateError(describeStateError(result.error))
   }
 
   function startRename(deckId: string, currentName: string): void {
@@ -95,7 +84,7 @@ export function DecksPage() {
       setStatus(`نام مجموعه به «${nextName}» تغییر کرد.`)
       return
     }
-    setRenameError(describeDeckError(result.error))
+    setRenameError(describeStateError(result.error))
   }
 
   function requestDelete(deckId: string): void {
@@ -119,7 +108,7 @@ export function DecksPage() {
       setStatus(`مجموعهٔ «${deckName}» حذف شد.`)
       return
     }
-    setDeckActionError(describeDeckError(result.error))
+    setDeckActionError(describeStateError(result.error))
   }
 
   return (
@@ -306,55 +295,26 @@ export function DecksPage() {
                   ) : null}
 
                   {isConfirmingDelete ? (
-                    <div
-                      aria-describedby={`delete-deck-desc-${deck.id}`}
-                      aria-labelledby={`delete-deck-title-${deck.id}`}
-                      className="confirm-box"
-                      role="alertdialog"
-                    >
-                      <p
-                        className="confirm-box__title"
-                        id={`delete-deck-title-${deck.id}`}
-                      >
-                        حذف مجموعهٔ «{deck.name}»؟
-                      </p>
-                      <p
-                        className="meta"
-                        id={`delete-deck-desc-${deck.id}`}
-                      >
-                        {summary.totalCards === 0
+                    <ConfirmBox
+                      cancelLabel="انصراف"
+                      confirmLabel="حذف قطعی"
+                      description={
+                        summary.totalCards === 0
                           ? 'این مجموعه هیچ کارتی ندارد.'
-                          : `همهٔ ${formatNumber(summary.totalCards)} کارت این مجموعه هم برای همیشه حذف می‌شود.`}
-                      </p>
+                          : `همهٔ ${formatNumber(summary.totalCards)} کارت این مجموعه هم برای همیشه حذف می‌شود.`
+                      }
+                      errorText={deckActionError}
+                      onCancel={cancelDelete}
+                      onConfirm={() => confirmDelete(deck.id, deck.name)}
+                      title={`حذف مجموعهٔ «${deck.name}»؟`}
+                    >
                       {hasSessionHere ? (
                         <p className="meta">
                           جلسهٔ مطالعهٔ فعال این مجموعه هم پایان می‌یابد.
                         </p>
                       ) : null}
                       <p className="meta">این کار قابل بازگشت نیست.</p>
-                      {deckActionError === null ? null : (
-                        <p className="field__error" role="alert">
-                          {deckActionError}
-                        </p>
-                      )}
-                      <div className="cluster">
-                        <button
-                          className="button button--danger"
-                          onClick={() => confirmDelete(deck.id, deck.name)}
-                          type="button"
-                        >
-                          حذف قطعی
-                        </button>
-                        <button
-                          autoFocus
-                          className="button"
-                          onClick={cancelDelete}
-                          type="button"
-                        >
-                          انصراف
-                        </button>
-                      </div>
-                    </div>
+                    </ConfirmBox>
                   ) : isRenaming ? null : (
                     <div className="cluster">
                       <Link

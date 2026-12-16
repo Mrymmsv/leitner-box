@@ -771,6 +771,56 @@ export function reconcileSessionWithCards(
 }
 
 /**
+ * Gives the current timed card a fresh 15-second window on initial boot.
+ * The deadline is derived from the last answer timestamp (or session start),
+ * so the anchor is refreshed without changing the queue, answers count, or
+ * normal sessions. Tab switches still use the persisted absolute deadline.
+ */
+export function resetTimedCardOnReload(
+  state: LeitnerState,
+  now: EpochMs,
+): LeitnerState {
+  const session = state.session
+  if (
+    session === null ||
+    session.status !== 'active' ||
+    session.mode !== 'timed'
+  ) {
+    return state
+  }
+
+  const currentCardId = getCurrentCardId(session)
+  if (currentCardId === null) {
+    return state
+  }
+
+  const answers = session.answers
+  if (answers.length === 0) {
+    if (session.startedAt === now) {
+      return state
+    }
+    return {
+      ...state,
+      session: { ...session, startedAt: now },
+    }
+  }
+
+  const lastIndex = answers.length - 1
+  const lastAnswer = answers[lastIndex]
+  if (lastAnswer === undefined || lastAnswer.answeredAt === now) {
+    return state
+  }
+
+  const nextAnswers = answers.map((answer, index) =>
+    index === lastIndex ? { ...answer, answeredAt: now } : answer,
+  )
+  return {
+    ...state,
+    session: { ...session, answers: nextAnswers },
+  }
+}
+
+/**
  * Absolute deadline of the current card in a timed session, derived from the
  * last recorded answer (or session start). Persisting timestamps instead of a
  * countdown keeps the timer accurate across reloads and background tabs.

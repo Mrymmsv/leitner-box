@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import { ConfirmBox } from '../components/ConfirmBox'
 import type { ActionResult } from '../state/leitnerState'
 import { useLeitner } from '../state/leitnerContext'
 import { selectDeck } from '../state/leitnerState'
@@ -27,7 +27,7 @@ const IMPORT_ISSUE_MESSAGES: Record<ImportIssue['code'], string> = {
   'missing-deck-ref': 'کارت به مجموعهٔ ناموجودی ارجاع دارد.',
   'invalid-box': 'شمارهٔ جعبه معتبر نیست (باید ۱ تا ۵ باشد).',
   'invalid-timestamp': 'مقدار زمان نامعتبر است.',
-  'invalid-cloze': 'دادهٔ کارت جای خالی نامعتبر است.',
+  'invalid-cloze': 'دادهٔ کارت جای‌خالی نامعتبر است.',
 }
 
 type CopyStatus = 'idle' | 'success' | 'error'
@@ -35,12 +35,6 @@ type ImportStatus =
   | { kind: 'idle' }
   | { kind: 'success' }
   | { kind: 'error'; issues: readonly ImportIssue[] }
-
-function cancelOnEscape(event: KeyboardEvent<HTMLElement>, cancel: () => void): void {
-  if (event.key === 'Escape') {
-    cancel()
-  }
-}
 
 export function SettingsPage() {
   const { state, actions } = useLeitner()
@@ -147,7 +141,7 @@ export function SettingsPage() {
   return (
     <section className="page">
       <header className="page__header">
-        <p className="page__eyebrow">تنظیمات و پشتیبان گیری</p>
+        <p className="page__eyebrow">{'تنظیمات و پشتیبان‌گیری'}</p>
         <h1 className="page__title">تنظیمات</h1>
       </header>
 
@@ -170,16 +164,14 @@ export function SettingsPage() {
           </div>
         </fieldset>
         <p className="meta">
-          واحد «روز» برای استفادهٔ روزانه و واحد «دقیقه» برای آزمودن سریع
-          فاصله های مرور مناسب است. تغییر واحد، زمان های مرور ثبت شدهٔ پیشین را
-          دوباره محاسبه نمی کند.
+          {'واحد «روز» برای استفادهٔ روزانه و واحد «دقیقه» برای آزمودن سریع فاصله‌های مرور مناسب است. تغییر واحد، زمان‌های مرور ثبت‌شدهٔ پیشین را دوباره محاسبه نمی‌کند.'}
         </p>
       </div>
 
       <div className="card stack">
-        <h2 className="card__title">پشتیبان گیری</h2>
+        <h2 className="card__title">{'پشتیبان‌گیری'}</h2>
         <p className="meta">
-          یک فایل JSON از همهٔ مجموعه ها و کارت های ذخیره شده دریافت کنید.
+          {'یک فایل JSON از همهٔ مجموعه‌ها و کارت‌های ذخیره‌شده دریافت کنید.'}
         </p>
         <div className="cluster">
           <button
@@ -199,7 +191,7 @@ export function SettingsPage() {
             role="status"
           >
             {copyStatus === 'success'
-              ? 'متن پشتیبان در کلیپ بورد کپی شد.'
+              ? 'متن پشتیبان در کلیپ‌بورد کپی شد.'
               : 'کپی نشد؛ لطفاً دوباره تلاش کنید یا فایل پشتیبان را دانلود کنید.'}
           </p>
         )}
@@ -208,9 +200,7 @@ export function SettingsPage() {
       <div className="card stack">
         <h2 className="card__title">وارد کردن پشتیبان</h2>
         <p className="meta">
-          می توانید یک فایل JSON انتخاب کنید یا متن پشتیبان را جایگذاری کنید.
-          وارد کردن معتبر، همهٔ مجموعه ها و کارت های کنونی را جایگزین می کند و
-          جلسهٔ مطالعهٔ جاری را پاک می کند؛ تنظیمات دست نخورده می ماند.
+          {'می‌توانید یک فایل JSON انتخاب کنید یا متن پشتیبان را جایگذاری کنید. وارد کردن معتبر، همهٔ مجموعه‌ها و کارت‌های کنونی را جایگزین می‌کند و جلسهٔ مطالعهٔ جاری را پاک می‌کند؛ تنظیمات دست‌نخورده می‌ماند.'}
         </p>
         <div className="stack">
           <label className="field">
@@ -223,7 +213,7 @@ export function SettingsPage() {
             />
           </label>
           {importFileName === null ? null : (
-            <p className="meta">فایل انتخاب شده: {importFileName}</p>
+            <p className="meta">{'فایل انتخاب شده: '}{importFileName}</p>
           )}
           <label className="field">
             <span className="field__label">متن پشتیبان JSON</span>
@@ -246,51 +236,26 @@ export function SettingsPage() {
         </div>
 
         {showImportConfirm ? (
-          <div
-            aria-describedby="import-confirm-description"
-            aria-labelledby="import-confirm-title"
-            className="confirm-box confirm-box--inline"
-            onKeyDown={(event) => cancelOnEscape(event, cancelImport)}
-            role="alertdialog"
-          >
-            <p className="confirm-box__title" id="import-confirm-title">
-              جایگزینی کامل داده ها
-            </p>
-            <p id="import-confirm-description">
-              در صورت معتبر بودن پشتیبان، همهٔ مجموعه ها و کارت های موجود
-              جایگزین می شوند و هر جلسهٔ مطالعهٔ جاری پاک می شود. تنظیمات تغییری
-              نخواهد کرد. آیا ادامه میدهید؟
-            </p>
-            <div className="cluster confirm-box__actions">
-              <button
-                autoFocus
-                className="button"
-                onClick={cancelImport}
-                type="button"
-              >
-                انصراف
-              </button>
-              <button
-                className="button button--danger"
-                onClick={confirmImport}
-                type="button"
-              >
-                ادامه و جایگزینی
-              </button>
-            </div>
-          </div>
+          <ConfirmBox
+            cancelLabel="انصراف"
+            confirmLabel="ادامه و جای‌گینی"
+            description="در صورت معتبر بودن پشتیبان، همهٔ مجموعه‌ها و کارت‌های موجود جایگزین می‌شوند و هر جلسهٔ مطالعهٔ جاری پاک می‌شود. تنظیمات تغییری نخواهد کرد. آیا ادامه می‌دهید؟"
+            onCancel={cancelImport}
+            onConfirm={confirmImport}
+            title="جای‌گینی کامل داده‌ها"
+          />
         ) : null}
 
         {importStatus.kind === 'success' ? (
           <p className="status-line" role="status">
-            پشتیبان با موفقیت وارد شد و داده های قبلی جایگزین شدند.
+            {'پشتیبان با موفقیت وارد شد و داده‌های قبلی جایگزین شدند.'}
           </p>
         ) : null}
         {importStatus.kind === 'error' ? (
           <div className="stack">
             <p className="field__error">وارد کردن پشتیبان انجام نشد.</p>
             <p className="meta">
-              داده های موجود تغییری نکرده اند. لطفاً موارد خطا را بررسی کنید:
+              {'داده‌های موجود تغییری نکرده‌اند. لطفاً موارد خطا را بررسی کنید:'}
             </p>
             <ul className="list-reset import-issue-list">
               {importStatus.issues.map((issue, index) => (
@@ -308,11 +273,11 @@ export function SettingsPage() {
       <div className="card stack">
         <h2 className="card__title">جلسهٔ مطالعه</h2>
         {session === null ? (
-          <p className="meta">جلسهٔ ذخیره شده ای وجود ندارد.</p>
+          <p className="meta">{'جلسهٔ ذخیره‌شده‌ای وجود ندارد.'}</p>
         ) : (
           <>
             <p className="meta">
-              وضعیت: {session.status === 'active' ? 'در جریان' : 'پایان یافته'}
+              وضعیت: {session.status === 'active' ? 'در جریان' : 'پایان‌یافته'}
               {sessionDeck === null ? '' : ` · مجموعهٔ «${sessionDeck.name}»`}
             </p>
             {showClearSessionConfirm ? null : (
@@ -327,37 +292,14 @@ export function SettingsPage() {
               </div>
             )}
             {showClearSessionConfirm ? (
-              <div
-                aria-describedby="clear-session-confirm-description"
-                aria-labelledby="clear-session-confirm-title"
-                className="confirm-box confirm-box--inline"
-                onKeyDown={(event) => cancelOnEscape(event, cancelClearSession)}
-                role="alertdialog"
-              >
-                <p className="confirm-box__title" id="clear-session-confirm-title">
-                  پاک کردن جلسهٔ مطالعه
-                </p>
-                <p id="clear-session-confirm-description">
-                  با پاک کردن جلسه، پیشرفت آن از بین می رود. آیا ادامه می دهید؟
-                </p>
-                <div className="cluster confirm-box__actions">
-                  <button
-                    autoFocus
-                    className="button"
-                    onClick={cancelClearSession}
-                    type="button"
-                  >
-                    انصراف
-                  </button>
-                  <button
-                    className="button button--danger"
-                    onClick={handleClearSession}
-                    type="button"
-                  >
-                    پاک کردن جلسه
-                  </button>
-                </div>
-              </div>
+              <ConfirmBox
+                cancelLabel="انصراف"
+                confirmLabel="پاک کردن جلسه"
+                description="با پاک کردن جلسه، پیشرفت آن از بین می‌رود. آیا ادامه می‌دهید؟"
+                onCancel={cancelClearSession}
+                onConfirm={handleClearSession}
+                title="پاک کردن جلسهٔ مطالعه"
+              />
             ) : null}
           </>
         )}

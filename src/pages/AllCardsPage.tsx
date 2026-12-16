@@ -279,7 +279,7 @@ export function AllCardsPage() {
                           </Link>
                         )}
                         <span className={card.kind === 'cloze' ? 'tag tag--cloze' : 'tag'}>
-                          {card.kind === 'cloze' ? 'جای\u200cخالی' : 'عادی'}
+                          {card.kind === 'cloze' ? 'جای‌خالی' : 'عادی'}
                         </span>
                         <span className="tag tag--box">
                           جعبهٔ {formatNumber(card.box)}

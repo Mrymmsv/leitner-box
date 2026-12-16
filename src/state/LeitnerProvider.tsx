@@ -14,6 +14,7 @@ import {
   createInitialState,
   getHistoryAfterAction,
   redoHistory,
+  resetTimedCardOnReload,
   undoHistory,
 } from './leitnerState'
 import type {
@@ -44,9 +45,20 @@ function createDefaultId(): string {
   return `id-${Date.now().toString(36)}-${fallbackIdCounter.toString(36)}`
 }
 
+function createBootState(storage?: StorageLike): LeitnerState {
+  const initial = createInitialState(loadAppStorage(storage))
+  const refreshed = resetTimedCardOnReload(initial, Date.now())
+  if (refreshed.session === initial.session) {
+    return initial
+  }
+
+  const failure = persistChanges(initial, refreshed, storage)
+  return failure === null ? refreshed : { ...refreshed, writeError: failure }
+}
+
 export function LeitnerProvider({ children, storage }: LeitnerProviderProps) {
   const [state, setState] = useState<LeitnerState>(() =>
-    createInitialState(loadAppStorage(storage)),
+    createBootState(storage),
   )
   const stateRef = useRef<LeitnerState>(state)
   const repairAttemptedRef = useRef(false)
