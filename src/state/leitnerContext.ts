@@ -33,6 +33,9 @@ export interface LeitnerActions {
   exportBackupJson(): string
   importBackupJson(rawText: string): ActionResult
 
+  undo(): void
+  redo(): void
+
   dismissStorageIssues(): void
   dismissWriteError(): void
 }
@@ -40,6 +43,8 @@ export interface LeitnerActions {
 export interface LeitnerContextValue {
   state: LeitnerState
   actions: LeitnerActions
+  canUndo: boolean
+  canRedo: boolean
 }
 
 export const LeitnerContext = createContext<LeitnerContextValue | null>(null)

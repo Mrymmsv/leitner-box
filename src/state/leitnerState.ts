@@ -112,6 +112,189 @@ export function createInitialState(loaded: LoadedAppStorage): LeitnerState {
   }
 }
 
+/**
+ * In-memory undo/redo for normal-study answers only. Snapshots deliberately
+ * exclude transient banner/write state and are never persisted, so a reload
+ * clears them automatically.
+ */
+export const HISTORY_LIMIT = 50
+
+export interface HistorySnapshot {
+  decks: readonly Deck[]
+  cards: readonly Flashcard[]
+  session: StudySession | null
+  settings: AppSettings
+}
+
+export interface HistoryState {
+  past: readonly HistorySnapshot[]
+  future: readonly HistorySnapshot[]
+}
+
+export interface HistoryStep {
+  history: HistoryState
+  present: LeitnerState
+}
+
+export function createEmptyHistory(): HistoryState {
+  return { past: [], future: [] }
+}
+
+function cloneStudySession(
+  session: StudySession | null,
+): StudySession | null {
+  if (session === null) {
+    return null
+  }
+
+  if (session.status === 'active') {
+    const active: ActiveStudySession = {
+      ...session,
+      queueCardIds: [...session.queueCardIds],
+      answers: [...session.answers],
+    }
+    return active
+  }
+
+  const finished: FinishedStudySession = {
+    ...session,
+    queueCardIds: [...session.queueCardIds],
+    answers: [...session.answers],
+  }
+  return finished
+}
+
+export function createHistorySnapshot(state: LeitnerState): HistorySnapshot {
+  return {
+    decks: [...state.decks],
+    cards: [...state.cards],
+    session: cloneStudySession(state.session),
+    settings: { ...state.settings },
+  }
+}
+
+export function restoreHistorySnapshot(
+  present: LeitnerState,
+  snapshot: HistorySnapshot,
+): LeitnerState {
+  return {
+    ...present,
+    decks: [...snapshot.decks],
+    cards: [...snapshot.cards],
+    session: cloneStudySession(snapshot.session),
+    settings: { ...snapshot.settings },
+  }
+}
+
+function isActiveNormalSession(session: StudySession | null): boolean {
+  return (
+    session !== null && session.status === 'active' && session.mode === 'normal'
+  )
+}
+
+export function canUndoHistory(
+  history: HistoryState,
+  present: LeitnerState,
+): boolean {
+  return isActiveNormalSession(present.session) && history.past.length > 0
+}
+
+export function canRedoHistory(
+  history: HistoryState,
+  present: LeitnerState,
+): boolean {
+  return isActiveNormalSession(present.session) && history.future.length > 0
+}
+
+function isHistoryNeutralAction(action: LeitnerAction): boolean {
+  return (
+    action.type === 'ui/dismiss-storage-issues' ||
+    action.type === 'ui/dismiss-write-error'
+  )
+}
+
+function appendCapped(
+  entries: readonly HistorySnapshot[],
+  snapshot: HistorySnapshot,
+): HistorySnapshot[] {
+  const next = [...entries, snapshot]
+  return next.length > HISTORY_LIMIT
+    ? next.slice(next.length - HISTORY_LIMIT)
+    : next
+}
+
+/**
+ * Applies PRD §4 history rules: only successful, state-changing normal answers
+ * push; every other data change clears; banners and no-ops are neutral.
+ */
+export function getHistoryAfterAction(
+  history: HistoryState,
+  action: LeitnerAction,
+  prevPresent: LeitnerState,
+  nextPresent: LeitnerState,
+): HistoryState {
+  if (isHistoryNeutralAction(action) || nextPresent === prevPresent) {
+    return history
+  }
+
+  if (
+    action.type === 'session/answer' &&
+    isActiveNormalSession(prevPresent.session) &&
+    isActiveNormalSession(nextPresent.session)
+  ) {
+    return {
+      past: appendCapped(history.past, createHistorySnapshot(prevPresent)),
+      future: [],
+    }
+  }
+
+  return createEmptyHistory()
+}
+
+export function undoHistory(
+  history: HistoryState,
+  present: LeitnerState,
+): HistoryStep | null {
+  if (!isActiveNormalSession(present.session)) {
+    return null
+  }
+
+  const snapshot = history.past[history.past.length - 1]
+  if (snapshot === undefined) {
+    return null
+  }
+
+  return {
+    history: {
+      past: history.past.slice(0, -1),
+      future: appendCapped(history.future, createHistorySnapshot(present)),
+    },
+    present: restoreHistorySnapshot(present, snapshot),
+  }
+}
+
+export function redoHistory(
+  history: HistoryState,
+  present: LeitnerState,
+): HistoryStep | null {
+  if (!isActiveNormalSession(present.session)) {
+    return null
+  }
+
+  const snapshot = history.future[0]
+  if (snapshot === undefined) {
+    return null
+  }
+
+  return {
+    history: {
+      past: appendCapped(history.past, createHistorySnapshot(present)),
+      future: history.future.slice(1),
+    },
+    present: restoreHistorySnapshot(present, snapshot),
+  }
+}
+
 export interface BasicCardInput {
   deckId: string
   question: string

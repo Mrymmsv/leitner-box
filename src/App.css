@@ -1026,3 +1026,99 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* History controls */
+.history-controls {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--space-1);
+}
+
+.button--compact {
+  min-block-size: 36px;
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 47.999rem) {
+  .app-header__inner {
+    flex-wrap: wrap;
+  }
+
+  .history-controls {
+    margin-inline-start: auto;
+  }
+}
+
+/* Written quiz */
+.mode-grid--with-quiz {
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+}
+
+.written-quiz__question {
+  font-size: var(--text-lg);
+  font-weight: 700;
+  line-height: 1.9;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.written-quiz__input {
+  inline-size: 100%;
+}
+
+.written-quiz__status {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  font-weight: 700;
+}
+
+.written-quiz__status--correct {
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.written-quiz__status--wrong {
+  background-color: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.written-quiz__comparison {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  background-color: var(--color-surface-muted);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  line-height: 1.9;
+}
+
+.written-quiz__label {
+  color: var(--color-text-muted);
+  font-weight: 700;
+}
+
+.written-review__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-inline-start: var(--space-5);
+}
+
+.written-review__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  background-color: var(--color-surface-muted);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  line-height: 1.9;
+}
+
+.written-review__question {
+  font-weight: 700;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

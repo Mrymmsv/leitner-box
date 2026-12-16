@@ -6,12 +6,22 @@ import { loadAppStorage } from '../storage/storage'
 import type { IntervalUnit, ReviewOutcome, StudyMode } from '../types/leitner'
 import { LeitnerContext } from './leitnerContext'
 import type { LeitnerActions, LeitnerContextValue } from './leitnerContext'
-import { applyAction, createInitialState } from './leitnerState'
+import {
+  applyAction,
+  canRedoHistory,
+  canUndoHistory,
+  createEmptyHistory,
+  createInitialState,
+  getHistoryAfterAction,
+  redoHistory,
+  undoHistory,
+} from './leitnerState'
 import type {
   ActionResult,
   BasicCardContent,
   BasicCardInput,
   ClozeGroupInput,
+  HistoryState,
   LeitnerAction,
   LeitnerState,
 } from './leitnerState'
@@ -40,11 +50,26 @@ export function LeitnerProvider({ children, storage }: LeitnerProviderProps) {
   )
   const stateRef = useRef<LeitnerState>(state)
   const repairAttemptedRef = useRef(false)
+  const historyRef = useRef<HistoryState>(createEmptyHistory())
+  const [historyStatus, setHistoryStatus] = useState({
+    canUndo: false,
+    canRedo: false,
+  })
 
   const commit = useCallback((next: LeitnerState): void => {
     stateRef.current = next
     setState(next)
   }, [])
+
+  const syncHistoryStatus = useCallback(
+    (history: HistoryState, present: LeitnerState): void => {
+      setHistoryStatus({
+        canUndo: canUndoHistory(history, present),
+        canRedo: canRedoHistory(history, present),
+      })
+    },
+    [],
+  )
 
   /**
    * State lives in a ref (written only here) so a dispatch can compute, persist
@@ -63,6 +88,11 @@ export function LeitnerProvider({ children, storage }: LeitnerProviderProps) {
         return applied.result
       }
 
+      const nextHistory = applied.result.ok
+        ? getHistoryAfterAction(historyRef.current, action, prev, applied.state)
+        : historyRef.current
+      historyRef.current = nextHistory
+
       const failure = persistChanges(prev, applied.state, storage)
       let next = applied.state
 
@@ -73,10 +103,53 @@ export function LeitnerProvider({ children, storage }: LeitnerProviderProps) {
       }
 
       commit(next)
+      syncHistoryStatus(nextHistory, next)
       return applied.result
     },
-    [commit, storage],
+    [commit, storage, syncHistoryStatus],
   )
+
+  const undo = useCallback((): void => {
+    const prev = stateRef.current
+    const step = undoHistory(historyRef.current, prev)
+    if (step === null) {
+      return
+    }
+
+    historyRef.current = step.history
+    const failure = persistChanges(prev, step.present, storage)
+    let next = step.present
+
+    if (failure) {
+      next = { ...step.present, writeError: failure }
+    } else if (step.present.writeError !== null) {
+      next = { ...step.present, writeError: null }
+    }
+
+    commit(next)
+    syncHistoryStatus(step.history, next)
+  }, [commit, storage, syncHistoryStatus])
+
+  const redo = useCallback((): void => {
+    const prev = stateRef.current
+    const step = redoHistory(historyRef.current, prev)
+    if (step === null) {
+      return
+    }
+
+    historyRef.current = step.history
+    const failure = persistChanges(prev, step.present, storage)
+    let next = step.present
+
+    if (failure) {
+      next = { ...step.present, writeError: failure }
+    } else if (step.present.writeError !== null) {
+      next = { ...step.present, writeError: null }
+    }
+
+    commit(next)
+    syncHistoryStatus(step.history, next)
+  }, [commit, storage, syncHistoryStatus])
 
   useEffect(() => {
     if (repairAttemptedRef.current) {
@@ -136,6 +209,9 @@ export function LeitnerProvider({ children, storage }: LeitnerProviderProps) {
       importBackupJson: (rawText: string) =>
         dispatch({ type: 'backup/import', rawText }),
 
+      undo,
+      redo,
+
       dismissStorageIssues: () => {
         dispatch({ type: 'ui/dismiss-storage-issues' })
       },
@@ -143,11 +219,16 @@ export function LeitnerProvider({ children, storage }: LeitnerProviderProps) {
         dispatch({ type: 'ui/dismiss-write-error' })
       },
     }
-  }, [dispatch])
+  }, [dispatch, undo, redo])
 
   const value = useMemo<LeitnerContextValue>(
-    () => ({ state, actions }),
-    [state, actions],
+    () => ({
+      state,
+      actions,
+      canUndo: historyStatus.canUndo,
+      canRedo: historyStatus.canRedo,
+    }),
+    [state, actions, historyStatus.canUndo, historyStatus.canRedo],
   )
 
   return (

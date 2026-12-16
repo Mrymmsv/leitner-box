@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { getClozeAnswerSegments } from '../domain/cloze'
 import { TIMED_CARD_DURATION_MS } from '../domain/leitner'
+import {
+  isWrittenAnswerCorrect,
+  normalizeWrittenAnswer,
+} from '../domain/writtenQuiz'
 import type { StudySessionSummary } from '../domain/session'
 import {
   formatDateTime,
@@ -18,6 +22,7 @@ import {
   selectCurrentCard,
   selectCurrentCardId,
   selectDeck,
+  selectDeckCards,
   selectDeckSummary,
   selectSessionSummary,
 } from '../state/leitnerState'
@@ -61,6 +66,71 @@ const INTERACTIVE_SELECTOR = [
 interface SubmissionGuard {
   sessionId: string | null
   cardId: string
+}
+
+interface WrittenQuizResult {
+  cardId: string
+  question: string
+  expected: string
+  submitted: string
+  correct: boolean
+  kind: 'basic' | 'cloze'
+  clozeCard: ClozeFlashcard | null
+}
+
+interface WrittenQuizState {
+  deckId: string
+  phase: 'asking' | 'feedback' | 'finished'
+  cardIds: readonly string[]
+  index: number
+  results: readonly WrittenQuizResult[]
+  submitted: string
+  correct: boolean
+}
+
+function findCardById(
+  cards: readonly Flashcard[],
+  cardId: string | undefined,
+): Flashcard | null {
+  if (cardId === undefined) {
+    return null
+  }
+  return cards.find((card) => card.id === cardId) ?? null
+}
+
+function createWrittenQuiz(
+  deckId: string,
+  cards: readonly Flashcard[],
+): WrittenQuizState | null {
+  if (cards.length === 0) {
+    return null
+  }
+
+  return {
+    deckId,
+    phase: 'asking',
+    cardIds: cards.map((card) => card.id),
+    index: 0,
+    results: [],
+    submitted: '',
+    correct: false,
+  }
+}
+
+function createWrittenQuizResult(
+  card: Flashcard,
+  submitted: string,
+  correct: boolean,
+): WrittenQuizResult {
+  return {
+    cardId: card.id,
+    question: card.question,
+    expected: card.answer,
+    submitted,
+    correct,
+    kind: card.kind,
+    clozeCard: card.kind === 'cloze' ? card : null,
+  }
 }
 
 function describeSessionError(code: StateErrorCode): string {
@@ -202,6 +272,323 @@ function ClozeAnswer({ card }: { card: ClozeFlashcard }) {
   )
 }
 
+interface WrittenQuizAskingProps {
+  answerDraft: string
+  card: Flashcard
+  index: number
+  total: number
+  onAnswerChange: (value: string) => void
+  onExit: () => void
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void
+}
+
+function WrittenQuizAsking({
+  answerDraft,
+  card,
+  index,
+  total,
+  onAnswerChange,
+  onExit,
+  onSubmit,
+}: WrittenQuizAskingProps) {
+  const inputId = useId()
+  const canSubmit = normalizeWrittenAnswer(answerDraft).length > 0
+
+  return (
+    <article className="card stack written-quiz">
+      <div className="cluster">
+        <span className="tag tag--cloze">آزمون نوشتاری</span>
+        <span className="tag tag--muted">
+          کارت {formatNumber(index + 1)} از {formatNumber(total)}
+        </span>
+      </div>
+      <p className="written-quiz__question" dir="auto">
+        {card.question}
+      </p>
+      <form className="form" onSubmit={onSubmit}>
+        <label className="field__label" htmlFor={inputId}>
+          پاسخ شما
+        </label>
+        <input
+          aria-label="پاسخ آزمون نوشتاری"
+          autoComplete="off"
+          className="written-quiz__input"
+          dir="auto"
+          id={inputId}
+          onChange={(event) => onAnswerChange(event.target.value)}
+          value={answerDraft}
+        />
+        <p className="meta">
+          فاصلهٔ ابتدا و انتها و نیم­فاصله نادیده گرفته می‌شوند.
+        </p>
+        <div className="cluster">
+          <button
+            className="button button--primary"
+            disabled={!canSubmit}
+            type="submit"
+          >
+            ثبت پاسخ
+          </button>
+          <button
+            className="button button--ghost"
+            onClick={onExit}
+            type="button"
+          >
+            خروج از آزمون نوشتاری
+          </button>
+        </div>
+      </form>
+    </article>
+  )
+}
+
+interface WrittenQuizFeedbackProps {
+  card: Flashcard
+  correct: boolean
+  expected: string
+  index: number
+  onExit: () => void
+  onNext: () => void
+  submitted: string
+  total: number
+}
+
+function WrittenQuizFeedback({
+  card,
+  correct,
+  expected,
+  index,
+  onExit,
+  onNext,
+  submitted,
+  total,
+}: WrittenQuizFeedbackProps) {
+  return (
+    <article className="card stack written-quiz">
+      <div className="cluster">
+        <span className="tag tag--cloze">آزمون نوشتاری</span>
+        <span className="tag tag--muted">
+          کارت {formatNumber(index + 1)} از {formatNumber(total)}
+        </span>
+      </div>
+      <p
+        aria-live="polite"
+        className={
+          correct
+            ? 'written-quiz__status written-quiz__status--correct'
+            : 'written-quiz__status written-quiz__status--wrong'
+        }
+        role="status"
+      >
+        {correct ? 'پاسخ درست بود.' : 'پاسخ نادرست بود.'}
+      </p>
+      <p className="written-quiz__question" dir="auto">
+        {card.question}
+      </p>
+      <div className="written-quiz__comparison">
+        <p>
+          <span className="written-quiz__label">پاسخ شما: </span>
+          <span dir="auto">
+            {submitted.length === 0 ? 'پاسخی ثبت نشد.' : submitted}
+          </span>
+        </p>
+        <p>
+          <span className="written-quiz__label">پاسخ مورد انتظار: </span>
+          <span dir="auto">{expected}</span>
+        </p>
+      </div>
+      {card.kind === 'cloze' ? <ClozeAnswer card={card} /> : null}
+      <div className="cluster">
+        <button
+          className="button button--primary"
+          onClick={onNext}
+          type="button"
+        >
+          {index + 1 >= total ? 'پایان و مرور نتیجه' : 'کارت بعدی'}
+        </button>
+        <button
+          className="button button--ghost"
+          onClick={onExit}
+          type="button"
+        >
+          خروج از آزمون نوشتاری
+        </button>
+      </div>
+    </article>
+  )
+}
+
+interface WrittenQuizFinishedProps {
+  onExit: () => void
+  onRestart: () => void
+  results: readonly WrittenQuizResult[]
+}
+
+function WrittenQuizFinished({
+  onExit,
+  onRestart,
+  results,
+}: WrittenQuizFinishedProps) {
+  const mistakes = results.filter((result) => !result.correct)
+  const correctCount = results.length - mistakes.length
+  const accuracy =
+    results.length === 0
+      ? 0
+      : Math.round((correctCount / results.length) * 100)
+
+  return (
+    <div className="stack">
+      <div className="card stack">
+        <h2 className="card__title">نتیجهٔ آزمون نوشتاری</h2>
+        <dl className="stat-grid">
+          <SummaryStat
+            label="کارت‌های آزمون"
+            value={formatNumber(results.length)}
+          />
+          <SummaryStat label="درست" value={formatNumber(correctCount)} />
+          <SummaryStat label="نادرست" value={formatNumber(mistakes.length)} />
+          <SummaryStat label="دقت" value={`${formatNumber(accuracy)}٪`} />
+        </dl>
+        <p className="meta">
+          این آزمون جعبه و زمان مرور کارت‌ها را تغییر نداد.
+        </p>
+      </div>
+
+      <div className="card stack">
+        <h2 className="card__title">مرور اشتباهات</h2>
+        {mistakes.length === 0 ? (
+          <p className="meta">همهٔ پاسخ‌ها درست بود.</p>
+        ) : (
+          <ol className="written-review__list">
+            {mistakes.map((result) => (
+              <li className="written-review__item" key={result.cardId}>
+                <p className="written-review__question" dir="auto">
+                  {result.question}
+                </p>
+                <p>
+                  <span className="written-quiz__label">پاسخ شما: </span>
+                  <span dir="auto">
+                    {result.submitted.length === 0
+                      ? 'پاسخی ثبت نشد.'
+                      : result.submitted}
+                  </span>
+                </p>
+                <p>
+                  <span className="written-quiz__label">پاسخ درست: </span>
+                  <span dir="auto">{result.expected}</span>
+                </p>
+                {result.clozeCard === null ? null : (
+                  <ClozeAnswer card={result.clozeCard} />
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+
+      <div className="cluster study-actions">
+        <button
+          className="button button--primary"
+          onClick={onRestart}
+          type="button"
+        >
+          شروع دوبارهٔ آزمون نوشتاری
+        </button>
+        <button className="button" onClick={onExit} type="button">
+          بازگشت به حالت مطالعه
+        </button>
+      </div>
+    </div>
+  )
+}
+
+interface WrittenQuizRunnerProps {
+  answerDraft: string
+  card: Flashcard | null
+  onAnswerChange: (value: string) => void
+  onExit: () => void
+  onNext: () => void
+  onRestart: () => void
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void
+  quiz: WrittenQuizState
+}
+
+function WrittenQuizRunner({
+  answerDraft,
+  card,
+  onAnswerChange,
+  onExit,
+  onNext,
+  onRestart,
+  onSubmit,
+  quiz,
+}: WrittenQuizRunnerProps) {
+  if (quiz.phase === 'finished') {
+    return (
+      <WrittenQuizFinished
+        onExit={onExit}
+        onRestart={onRestart}
+        results={quiz.results}
+      />
+    )
+  }
+
+  if (card === null) {
+    return (
+      <div className="card empty-state">
+        <h2 className="card__title">کارت آزمون پیدا نشد</h2>
+        <p className="meta">
+          ممکن است این کارت حذف شده باشد. آزمون را دوباره شروع کنید.
+        </p>
+        <div className="cluster">
+          <button
+            className="button button--primary"
+            onClick={onRestart}
+            type="button"
+          >
+            شروع دوبارهٔ آزمون نوشتاری
+          </button>
+          <button
+            className="button button--ghost"
+            onClick={onExit}
+            type="button"
+          >
+            بازگشت به حالت مطالعه
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (quiz.phase === 'feedback') {
+    return (
+      <WrittenQuizFeedback
+        card={card}
+        correct={quiz.correct}
+        expected={card.answer}
+        index={quiz.index}
+        onExit={onExit}
+        onNext={onNext}
+        submitted={quiz.submitted}
+        total={quiz.cardIds.length}
+      />
+    )
+  }
+
+  return (
+    <WrittenQuizAsking
+      key={quiz.index}
+      answerDraft={answerDraft}
+      card={card}
+      index={quiz.index}
+      total={quiz.cardIds.length}
+      onAnswerChange={onAnswerChange}
+      onExit={onExit}
+      onSubmit={onSubmit}
+    />
+  )
+}
+
 interface FlashcardStageProps {
   card: Flashcard
   isRevealed: boolean
@@ -294,13 +681,22 @@ function FlashcardStage({
 }
 
 interface StudyIdleProps {
+  canStartWrittenQuiz: boolean
   deckId: string
   dueCards: number
   nextDueAt: EpochMs | null
   onStart: (mode: StudyMode) => void
+  onStartWrittenQuiz: () => void
 }
 
-function StudyIdle({ deckId, dueCards, nextDueAt, onStart }: StudyIdleProps) {
+function StudyIdle({
+  canStartWrittenQuiz,
+  deckId,
+  dueCards,
+  nextDueAt,
+  onStart,
+  onStartWrittenQuiz,
+}: StudyIdleProps) {
   const canStart = dueCards > 0
 
   return (
@@ -329,7 +725,11 @@ function StudyIdle({ deckId, dueCards, nextDueAt, onStart }: StudyIdleProps) {
         )}
       </div>
 
-      <div aria-label="انتخاب حالت مطالعه" className="mode-grid" role="group">
+      <div
+        aria-label="انتخاب حالت مطالعه"
+        className="mode-grid mode-grid--with-quiz"
+        role="group"
+      >
         <button
           className="mode-card"
           disabled={!canStart}
@@ -352,6 +752,18 @@ function StudyIdle({ deckId, dueCards, nextDueAt, onStart }: StudyIdleProps) {
           <span className="mode-card__desc">
             برای هر کارت ۱۵ ثانیه فرصت دارید؛ با پایان زمان، کارت به‌صورت
             خودکار نادرست ثبت می‌شود و به جعبهٔ ۱ بازمی‌گردد.
+          </span>
+        </button>
+        <button
+          className="mode-card"
+          disabled={!canStartWrittenQuiz}
+          onClick={onStartWrittenQuiz}
+          type="button"
+        >
+          <span className="mode-card__title">آزمون نوشتاری</span>
+          <span className="mode-card__desc">
+            همهٔ کارت­های مجموعه را به ترتیب فعلی تمرین کنید؛ بدون تغییر جعبه
+            و زمان مرور.
           </span>
         </button>
       </div>
@@ -594,18 +1006,25 @@ export function StudySessionPage() {
     activeSessionHere !== null && activeSessionHere.mode === 'timed'
   const now = useNow(isTimedHere ? 250 : 30_000)
 
-  const [revealedCardId, setRevealedCardId] = useState<string | null>(null)
+  const [revealedStepKey, setRevealedStepKey] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const [endConfirmOpen, setEndConfirmOpen] = useState(false)
+  const [endConfirmKey, setEndConfirmKey] = useState<string | null>(null)
   const [abandonConfirmOpen, setAbandonConfirmOpen] = useState(false)
+  const [writtenQuiz, setWrittenQuiz] = useState<WrittenQuizState | null>(null)
+  const [writtenAnswerDraft, setWrittenAnswerDraft] = useState('')
   const submittingCardRef = useRef<SubmissionGuard | null>(null)
 
   const currentCard = selectCurrentCard(state)
   const currentCardId = selectCurrentCardId(state)
   const sessionId = session === null ? null : session.id
+  const stepKey =
+    session === null || currentCardId === null
+      ? null
+      : `${session.id}:${session.answers.length}:${currentCardId}`
   const remainingMs = getRemainingMs(session, now)
   const timedDeadlineMs = getTimedDeadlineMs(activeSessionHere)
-  const isRevealed = currentCard !== null && revealedCardId === currentCard.id
+  const isRevealed = stepKey !== null && revealedStepKey === stepKey
+  const endConfirmOpen = stepKey !== null && endConfirmKey === stepKey
 
   const submitAnswer = useCallback(
     (cardId: string, outcome: ReviewOutcome): void => {
@@ -621,8 +1040,8 @@ export function StudySessionPage() {
       const result = actions.answerCurrentCard(cardId, outcome)
       if (result.ok) {
         setErrorMessage(null)
-        setRevealedCardId(null)
-        setEndConfirmOpen(false)
+        setRevealedStepKey(null)
+        setEndConfirmKey(null)
         return
       }
       submittingCardRef.current = null
@@ -667,7 +1086,7 @@ export function StudySessionPage() {
       if (event.key === 'Escape') {
         if (endConfirmOpen) {
           event.preventDefault()
-          setEndConfirmOpen(false)
+          setEndConfirmKey(null)
         }
         return
       }
@@ -679,9 +1098,9 @@ export function StudySessionPage() {
           event.code === 'Space' ||
           event.key === ' ' ||
           event.key === 'Enter'
-        if (isRevealKey && currentCardId !== null) {
+        if (isRevealKey && stepKey !== null) {
           event.preventDefault()
-          setRevealedCardId(currentCardId)
+          setRevealedStepKey(stepKey)
         }
         return
       }
@@ -710,7 +1129,7 @@ export function StudySessionPage() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [activeSessionHere, currentCardId, endConfirmOpen, isRevealed, submitAnswer])
+  }, [activeSessionHere, currentCardId, endConfirmOpen, isRevealed, stepKey, submitAnswer])
 
   if (deckId === undefined) {
     return <StudyNotFound />
@@ -724,20 +1143,30 @@ export function StudySessionPage() {
   const deckSummary = selectDeckSummary(state, deck.id, now)
   const dueCards = deckSummary === null ? 0 : deckSummary.dueCards
   const nextDueAt = deckSummary === null ? null : deckSummary.nextDueAt
+  const deckCards = selectDeckCards(state, deck.id)
   const sessionSummary =
     session !== null && session.deckId === deck.id
       ? selectSessionSummary(state)
       : null
+  const activeWrittenQuiz =
+    writtenQuiz !== null && writtenQuiz.deckId === deck.id ? writtenQuiz : null
+  const writtenQuizCard =
+    activeWrittenQuiz === null
+      ? null
+      : findCardById(
+          state.cards,
+          activeWrittenQuiz.cardIds[activeWrittenQuiz.index],
+        )
 
   function handleStart(mode: StudyMode): void {
     if (deck === null) {
-      return
-    }
+  return
+}
     const result = actions.startSession(deck.id, mode)
     if (result.ok) {
       setErrorMessage(null)
-      setRevealedCardId(null)
-      setEndConfirmOpen(false)
+      setRevealedStepKey(null)
+      setEndConfirmKey(null)
       return
     }
     setErrorMessage(describeSessionError(result.error))
@@ -747,7 +1176,7 @@ export function StudySessionPage() {
     const result = actions.endSessionEarly()
     if (result.ok) {
       setErrorMessage(null)
-      setEndConfirmOpen(false)
+      setEndConfirmKey(null)
       return
     }
     setErrorMessage(describeSessionError(result.error))
@@ -756,9 +1185,70 @@ export function StudySessionPage() {
   function handleClearSession(): void {
     actions.clearSession()
     setErrorMessage(null)
-    setRevealedCardId(null)
-    setEndConfirmOpen(false)
+    setRevealedStepKey(null)
+    setEndConfirmKey(null)
     setAbandonConfirmOpen(false)
+  }
+
+  function startWrittenQuiz(): void {
+    if (deck === null) {
+  return
+}
+    const nextQuiz = createWrittenQuiz(deck.id, deckCards)
+    if (nextQuiz === null) {
+      setErrorMessage('برای آزمون نوشتاری باید کارتی در مجموعه وجود داشته باشد.')
+      return
+    }
+    setWrittenQuiz(nextQuiz)
+    setWrittenAnswerDraft('')
+    setErrorMessage(null)
+  }
+
+  function exitWrittenQuiz(): void {
+    setWrittenQuiz(null)
+    setWrittenAnswerDraft('')
+  }
+
+  function handleWrittenSubmit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault()
+    if (
+      activeWrittenQuiz === null ||
+      activeWrittenQuiz.phase !== 'asking' ||
+      writtenQuizCard === null
+    ) {
+      return
+    }
+
+    const submitted = writtenAnswerDraft
+    const correct = isWrittenAnswerCorrect(submitted, writtenQuizCard.answer)
+    const result = createWrittenQuizResult(writtenQuizCard, submitted, correct)
+    setWrittenQuiz({
+      ...activeWrittenQuiz,
+      phase: 'feedback',
+      results: [...activeWrittenQuiz.results, result],
+      submitted,
+      correct,
+    })
+  }
+
+  function handleWrittenNext(): void {
+    if (activeWrittenQuiz === null || activeWrittenQuiz.phase !== 'feedback') {
+      return
+    }
+
+    if (activeWrittenQuiz.index + 1 >= activeWrittenQuiz.cardIds.length) {
+      setWrittenQuiz({ ...activeWrittenQuiz, phase: 'finished' })
+      return
+    }
+
+    setWrittenQuiz({
+      ...activeWrittenQuiz,
+      phase: 'asking',
+      index: activeWrittenQuiz.index + 1,
+      submitted: '',
+      correct: false,
+    })
+    setWrittenAnswerDraft('')
   }
 
   const pageHeader = (
@@ -846,7 +1336,11 @@ export function StudySessionPage() {
             card={currentCard}
             isRevealed={isRevealed}
             onGrade={(outcome) => submitAnswer(currentCard.id, outcome)}
-            onReveal={() => setRevealedCardId(currentCard.id)}
+            onReveal={() => {
+              if (stepKey !== null) {
+                setRevealedStepKey(stepKey)
+              }
+            }}
           />
 
           <div className="card stack">
@@ -855,7 +1349,7 @@ export function StudySessionPage() {
                 cancelLabel="ادامهٔ مطالعه"
                 confirmLabel="بله، پایان بده"
                 description="کارت‌های مرورنشده نمره نمی‌گیرند و آمار این جلسه با وضعیت «زودهنگام» ثبت می‌شود."
-                onCancel={() => setEndConfirmOpen(false)}
+                onCancel={() => setEndConfirmKey(null)}
                 onConfirm={handleEndEarly}
                 title="جلسه همین‌جا تمام شود؟"
               />
@@ -863,7 +1357,11 @@ export function StudySessionPage() {
               <div className="cluster study-actions">
                 <button
                   className="button button--ghost"
-                  onClick={() => setEndConfirmOpen(true)}
+                  onClick={() => {
+                    if (stepKey !== null) {
+                      setEndConfirmKey(stepKey)
+                    }
+                  }}
                   type="button"
                 >
                   پایان زودهنگام
@@ -873,14 +1371,30 @@ export function StudySessionPage() {
           </div>
         </div>
       )
+  } else if (activeWrittenQuiz !== null) {
+    headerNode = pageHeader
+    body = (
+      <WrittenQuizRunner
+        answerDraft={writtenAnswerDraft}
+        card={writtenQuizCard}
+        onAnswerChange={setWrittenAnswerDraft}
+        onExit={exitWrittenQuiz}
+        onNext={handleWrittenNext}
+        onRestart={startWrittenQuiz}
+        onSubmit={handleWrittenSubmit}
+        quiz={activeWrittenQuiz}
+      />
+    )
   } else {
     headerNode = pageHeader
     body = (
       <StudyIdle
+        canStartWrittenQuiz={deckCards.length > 0}
         deckId={deck.id}
         dueCards={dueCards}
         nextDueAt={nextDueAt}
         onStart={handleStart}
+        onStartWrittenQuiz={startWrittenQuiz}
       />
     )
   }
