@@ -218,8 +218,10 @@ export function SettingsPage() {
           <label className="field">
             <span className="field__label">متن پشتیبان JSON</span>
             <textarea
+              dir="ltr"
               onChange={(event) => handleImportTextChange(event.target.value)}
               placeholder="متن JSON پشتیبان را اینجا جایگذاری کنید"
+              spellCheck={false}
               value={importRawText}
             />
           </label>
@@ -238,11 +240,11 @@ export function SettingsPage() {
         {showImportConfirm ? (
           <ConfirmBox
             cancelLabel="انصراف"
-            confirmLabel="ادامه و جای‌گینی"
+            confirmLabel="ادامه و جایگزینی"
             description="در صورت معتبر بودن پشتیبان، همهٔ مجموعه‌ها و کارت‌های موجود جایگزین می‌شوند و هر جلسهٔ مطالعهٔ جاری پاک می‌شود. تنظیمات تغییری نخواهد کرد. آیا ادامه می‌دهید؟"
             onCancel={cancelImport}
             onConfirm={confirmImport}
-            title="جای‌گینی کامل داده‌ها"
+            title="جایگزینی کامل داده‌ها"
           />
         ) : null}
 

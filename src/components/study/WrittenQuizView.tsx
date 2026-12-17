@@ -56,7 +56,7 @@ function WrittenQuizAsking({
           value={answerDraft}
         />
         <p className="meta">
-          {'فاصلهٔ ابتدا و انتها و نیم‌fاصله نادیده گرفته می‌شوند.'}
+          {'فاصلهٔ ابتدا و انتها و نیم‌فاصله نادیده گرفته می‌شوند.'}
         </p>
         <div className="cluster">
           <button
